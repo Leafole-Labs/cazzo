@@ -38,3 +38,19 @@ cazzo-server --help
 - HTTP local não é adequado para exposição pública; use HTTPS/reverse proxy.
 - A/B hardening: migrations v2, permissões/repos hospedados, exclusão lógica + purge local seguro.
 - Não implementado nesta entrega: CRP/1, negociação/transferência de objetos, atualização remota de refs, remote/login/logout/whoami no cliente, fetch/push/pull/clone, keyring.
+
+
+## Build (standalone)
+
+Host-native PyInstaller build (no cross-compilation):
+
+```bash
+# from repo root
+python scripts/build_server.py
+```
+
+Output: `dist/server/<target>/cazzo-server(.exe)` (e.g. `windows-x86_64`).
+
+Flags: `--clean`, `--skip-tests`, `--debug`.
+
+The server executable uses external config/data dirs (do not bundle real DB/credentials/tokens). Runtime data stays in configured `data_dir`.

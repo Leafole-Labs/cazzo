@@ -188,14 +188,35 @@ $env:PYTHONPATH='src'
 python -m pytest -q
 ```
 
-### Windows build (client)
-Build scripts exist (`build.cmd`, `build.bat`, `scripts/build_windows.py`, `cazzo.spec`). Example:
+### Build system (host-native)
 
-```powershell
-python scripts/build_windows.py --skip-tests
+Build scripts (PyInstaller, standalone executables):
+
+```bash
+# Client (current host)
+python scripts/build_client.py
+
+# Server (current host)
+python scripts/build_server.py
+
+# Both
+python scripts/build_all.py
+
+# Windows legacy wrapper (client)
+build.cmd
 ```
 
-(Validate in your environment before publishing binaries.)
+Useful flags: `--clean`, `--skip-tests`, `--debug`.
+
+Outputs (host-built):
+- `dist/client/<target>/cazzo(.exe)`
+- `dist/server/<target>/cazzo-server(.exe)`
+
+Target naming examples: `windows-x86_64`, `linux-x86_64`, `linux-arm64`, `macos-intel`, `macos-apple-silicon`.
+
+Validation performed by build scripts (on host): executable exists, `--version`/`--help` smoke tests; client also does a temporary `init` smoke test; server runs `version`/`check` smoke tests.
+
+**Cross-compilation is not supported.** Build macOS Intel/Apple Silicon on native macOS runners/machines; build Linux ARM64 on native ARM64. Targets not built on a native host are pending validation.
 
 ## Project Status
 
