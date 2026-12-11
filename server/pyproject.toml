@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "leafole-cazzo-server"
+version = "0.1.0"
+description = "Leafole Cazzo Server (Phase 2.9 base)"
+requires-python = ">=3.11"
+dependencies = [
+  "argon2-cffi>=23.1.0",
+]
+
+[project.scripts]
+cazzo-server = "cazzo_server.main:main"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]

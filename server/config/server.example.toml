@@ -1,0 +1,13 @@
+[server]
+host = "127.0.0.1"
+port = 8080
+data_dir = "./server-data"
+# db_path = "./server-data/database/cazzo_server.db" # opcional
+
+[auth]
+token_hours = 24
+login_rate_limit = 10
+login_rate_window_seconds = 60
+
+# Argon2id: parâmetros padrão seguros são usados pelo servidor.
+# Ajustes avançados podem ser adicionados em fases futuras.

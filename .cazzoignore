@@ -1,0 +1,51 @@
+﻿# Cazzo ignore rules for the Cazzo source repository
+# (Git ignores are also respected by Cazzo when .gitignore is present)
+
+# Cazzo/Git internal
+.cazzo/
+.git/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Environments
+.venv/
+venv/
+env/
+.build-venv/
+
+# Builds / artifacts
+build/
+dist/
+dist_docs/
+
+# Test/tool caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# OS/editor
+.vscode/
+.idea/
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# Logs/temp
+*.log
+*.tmp
+
+# Secrets/local config
+.env
+.env.*
+!.env.example
+
+# Local DB/runtime data
+*.db
+*.sqlite
+*.sqlite3
+server-data/
