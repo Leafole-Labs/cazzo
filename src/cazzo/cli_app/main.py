@@ -50,6 +50,10 @@ from cazzo.storage.repository import (
     save_config,
 )
 
+from cazzo.remote.config import add_remote as _add_remote, remove_remote as _remove_remote, rename_remote as _rename_remote, list_remotes as _list_remotes, get_remote as _get_remote, set_remote_url as _set_remote_url
+from cazzo.remote.sync import login as _remote_login, logout as _remote_logout, whoami as _remote_whoami, clone as _remote_clone, fetch as _remote_fetch, push as _remote_push, pull as _remote_pull, SyncError
+
+
 
 def _print(text: str = "") -> None:
     sys.stdout.write(text + ("\n" if not text.endswith("\n") else ""))
@@ -695,6 +699,128 @@ def cmd_check_ignore(args: argparse.Namespace) -> int:
         else:
             _print("Correspondencias: nenhuma")
     return 0
+
+
+def cmd_remote(args: argparse.Namespace) -> int:
+    repo = find_repository()
+    action = args.action
+    # positional args are parsed as name,url,old_name,new_name in order
+    p1 = args.name
+    p2 = args.url
+    p3 = args.old_name
+    p4 = args.new_name
+    if action in (None, 'list'):
+        remotes = _list_remotes(repo)
+        if args.json:
+            _print(json.dumps({"remotes": remotes}, ensure_ascii=False))
+        else:
+            if not remotes:
+                _print("Nenhum remote configurado.")
+            for r in remotes:
+                _print(f"{r.get('name')}\t{r.get('url')}")
+        return 0
+    if action == 'add':
+        if not p1 or not p2:
+            raise CazzoError("Uso: cazzo remote add <name> <url>")
+        r = _add_remote(repo, p1, p2)
+        _print(f"Remote adicionado: {r['name']} -> {r['url']}")
+        return 0
+    if action == 'remove':
+        if not p1:
+            raise CazzoError("Uso: cazzo remote remove <name>")
+        r = _remove_remote(repo, p1)
+        _print(f"Remote removido: {r['name']}")
+        return 0
+    if action == 'rename':
+        old_name = p1
+        new_name = p2
+        if not old_name or not new_name:
+            raise CazzoError("Uso: cazzo remote rename <old> <new>")
+        r = _rename_remote(repo, old_name, new_name)
+        _print(f"Remote renomeado: {old_name} -> {r['name']}")
+        return 0
+    if action == 'show':
+        if not p1:
+            raise CazzoError("Uso: cazzo remote show <name>")
+        r = _get_remote(repo, p1)
+        if args.json:
+            _print(json.dumps(r, ensure_ascii=False))
+        else:
+            _print(f"Name: {r.get('name')}")
+            _print(f"URL: {r.get('url')}")
+        return 0
+    if action == 'set-url':
+        if not p1 or not p2:
+            raise CazzoError("Uso: cazzo remote set-url <name> <url>")
+        r = _set_remote_url(repo, p1, p2)
+        _print(f"Remote atualizado: {r['name']} -> {r['url']}")
+        return 0
+    raise CazzoError(f"A??o de remote inv?lida: {action}")
+
+
+def cmd_login(args: argparse.Namespace) -> int:
+    import getpass
+    server = args.server.rstrip('/')
+    username = args.username or input('Username: ').strip()
+    password = args.password or getpass.getpass('Password: ')
+    data = _remote_login(server, username, password)
+    user = data.get('user') or {}
+    _print(f"Autenticado em {server} como {user.get('username', username)}.")
+    return 0
+
+
+def cmd_logout(args: argparse.Namespace) -> int:
+    server = args.server.rstrip('/')
+    _remote_logout(server)
+    _print(f"Sess?o removida para {server}.")
+    return 0
+
+
+def cmd_whoami(args: argparse.Namespace) -> int:
+    server = args.server.rstrip('/')
+    data = _remote_whoami(server)
+    if not data.get('authenticated'):
+        _print(f"N?o autenticado em {server}.")
+        return 1
+    user = data.get('user') or {}
+    _print(f"Servidor: {server}")
+    _print(f"Usu?rio: {user.get('username')}")
+    if user.get('display_name'):
+        _print(f"Nome: {user.get('display_name')}")
+    _print(f"Admin: {'sim' if user.get('is_admin') else 'n?o'}")
+    return 0
+
+
+def cmd_clone(args: argparse.Namespace) -> int:
+    res = _remote_clone(args.url, args.path)
+    _print(f"Clone conclu?do em {res.get('path')}")
+    return 0
+
+
+def cmd_fetch(args: argparse.Namespace) -> int:
+    repo = find_repository()
+    res = _remote_fetch(repo, args.remote, branch=args.branch)
+    d = res.get('downloaded', {})
+    _print(f"Fetch conclu?do de {args.remote}. objetos: snapshots={d.get('snapshots',0)} trees={d.get('trees',0)} blobs={d.get('blobs',0)}")
+    return 0
+
+
+def cmd_push(args: argparse.Namespace) -> int:
+    repo = find_repository()
+    res = _remote_push(repo, args.remote, branch=args.branch)
+    u = res.get('uploaded', {})
+    _print(f"Push conclu?do para {args.remote} ({res.get('branch')}). novos objetos: snapshots={u.get('snapshots',0)} trees={u.get('trees',0)} blobs={u.get('blobs',0)}")
+    return 0
+
+
+def cmd_pull(args: argparse.Namespace) -> int:
+    repo = find_repository()
+    res = _remote_pull(repo, args.remote, branch=args.branch)
+    if res.get('updated'):
+        _print(f"Pull conclu?do. {res.get('branch')} atualizado para {str(res.get('to',''))[:12]}")
+    else:
+        _print(f"Pull conclu?do. Sem atualiza??o ({res.get('reason','up_to_date')}).")
+    return 0
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="cazzo", description="Leafole Cazzo - controle de versões distribuído")
     parser.add_argument("--version", action="version", version=f"cazzo {__version__}")
@@ -834,6 +960,49 @@ def build_parser() -> argparse.ArgumentParser:
     p_ci.add_argument('--json', action='store_true')
     p_ci.set_defaults(func=cmd_check_ignore)
 
+
+    p_remote = sub.add_parser("remote", help="Gerenciar remotes")
+    p_remote.add_argument("action", nargs="?", choices=["add", "remove", "rename", "list", "show", "set-url"])
+    p_remote.add_argument("name", nargs="?")
+    p_remote.add_argument("url", nargs="?")
+    p_remote.add_argument("old_name", nargs="?")
+    p_remote.add_argument("new_name", nargs="?")
+    p_remote.add_argument("--json", action="store_true")
+    p_remote.set_defaults(func=cmd_remote)
+
+    p_login = sub.add_parser("login", help="Autenticar no servidor remoto")
+    p_login.add_argument("server")
+    p_login.add_argument("--username")
+    p_login.add_argument("--password")
+    p_login.set_defaults(func=cmd_login)
+
+    p_logout = sub.add_parser("logout", help="Remover sess?o local do servidor")
+    p_logout.add_argument("server")
+    p_logout.set_defaults(func=cmd_logout)
+
+    p_whoami = sub.add_parser("whoami", help="Mostrar usu?rio autenticado")
+    p_whoami.add_argument("server")
+    p_whoami.set_defaults(func=cmd_whoami)
+
+    p_clone = sub.add_parser("clone", help="Clonar reposit?rio remoto")
+    p_clone.add_argument("url")
+    p_clone.add_argument("path", nargs="?")
+    p_clone.set_defaults(func=cmd_clone)
+
+    p_fetch = sub.add_parser("fetch", help="Buscar objetos/refs do remote")
+    p_fetch.add_argument("remote", nargs="?", default="origin")
+    p_fetch.add_argument("branch", nargs="?")
+    p_fetch.set_defaults(func=cmd_fetch)
+
+    p_push = sub.add_parser("push", help="Enviar objetos/refs para remote")
+    p_push.add_argument("remote", nargs="?", default="origin")
+    p_push.add_argument("branch", nargs="?")
+    p_push.set_defaults(func=cmd_push)
+
+    p_pull = sub.add_parser("pull", help="Fetch + atualiza??o fast-forward")
+    p_pull.add_argument("remote", nargs="?", default="origin")
+    p_pull.add_argument("branch", nargs="?")
+    p_pull.set_defaults(func=cmd_pull)
     return parser
 
 

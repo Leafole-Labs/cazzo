@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Iterator
 from contextlib import contextmanager
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 4
 
 SCHEMA_V1 = """
 PRAGMA foreign_keys = ON;
@@ -71,6 +71,31 @@ CREATE INDEX IF NOT EXISTS idx_repo_permissions_user ON repository_permissions(u
 CREATE INDEX IF NOT EXISTS idx_repo_permissions_repo ON repository_permissions(repo_id);
 """
 
+SCHEMA_V3 = """
+CREATE TABLE IF NOT EXISTS activity_log (
+  id TEXT PRIMARY KEY,
+  created_at TEXT NOT NULL,
+  actor_user_id TEXT,
+  actor_username TEXT,
+  action TEXT NOT NULL,
+  target_type TEXT,
+  target_id TEXT,
+  repository_id TEXT,
+  ok INTEGER NOT NULL DEFAULT 1,
+  detail TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_activity_created_at ON activity_log(created_at);
+CREATE INDEX IF NOT EXISTS idx_activity_repo ON activity_log(repository_id);
+"""
+
+SCHEMA_V4 = """
+CREATE TABLE IF NOT EXISTS server_settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+"""
+
 
 def connect(db_path: Path) -> sqlite3.Connection:
     db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -106,6 +131,16 @@ def init_db(db_path: Path) -> None:
             conn.execute("INSERT OR REPLACE INTO schema_meta(key,value) VALUES('version','2')")
             conn.commit()
             v = 2
+        if v < 3:
+            conn.executescript(SCHEMA_V3)
+            conn.execute("INSERT OR REPLACE INTO schema_meta(key,value) VALUES('version','3')")
+            conn.commit()
+            v = 3
+        if v < 4:
+            conn.executescript(SCHEMA_V4)
+            conn.execute("INSERT OR REPLACE INTO schema_meta(key,value) VALUES('version','4')")
+            conn.commit()
+            v = 4
         if v != SCHEMA_VERSION:
             conn.execute("INSERT OR REPLACE INTO schema_meta(key,value) VALUES('version',?)", (str(SCHEMA_VERSION),))
             conn.commit()

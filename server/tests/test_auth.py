@@ -19,7 +19,7 @@ def test_db_init_and_schema():
         tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
         assert 'users' in tables and 'tokens' in tables and 'schema_meta' in tables
         ver = conn.execute("SELECT value FROM schema_meta WHERE key='version'").fetchone()[0]
-        assert ver == '2'
+        assert ver == '4'
     finally:
         conn.close()
 
@@ -56,16 +56,17 @@ def test_token_revoke_and_disabled_account():
     tmp = Path(tempfile.mkdtemp()) / 'cazzo.db'
     init_db(tmp)
     create_user(tmp, 'admin', 'senha12345', is_admin=True)
-    login = authenticate(tmp, 'admin', 'senha12345')
-    assert get_user_by_token(tmp, login['token'])['username'] == 'admin'
+    create_user(tmp, 'user1', 'senha12345', is_admin=False)
+    login = authenticate(tmp, 'user1', 'senha12345')
+    assert get_user_by_token(tmp, login['token'])['username'] == 'user1'
     assert revoke_token(tmp, login['token']) is True
     assert get_user_by_token(tmp, login['token']) is None
     # disabled account
-    login2 = authenticate(tmp, 'admin', 'senha12345')
-    set_user_active(tmp, 'admin', False)
+    login2 = authenticate(tmp, 'user1', 'senha12345')
+    set_user_active(tmp, 'user1', False)
     assert get_user_by_token(tmp, login2['token']) is None
     try:
-        authenticate(tmp, 'admin', 'senha12345')
+        authenticate(tmp, 'user1', 'senha12345')
         assert False, 'expected disabled'
     except AuthError:
         pass

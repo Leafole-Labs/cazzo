@@ -36,7 +36,7 @@ def test_migration_preserves_users_and_tokens():
     conn = connect(tmp)
     try:
         ver = conn.execute("SELECT value FROM schema_meta WHERE key='version'").fetchone()[0]
-        assert ver == '2'
+        assert ver == '4'
         user = conn.execute("SELECT username FROM users WHERE username='user1'").fetchone()[0]
         assert user == 'user1'
         token_count = conn.execute("SELECT COUNT(*) FROM tokens").fetchone()[0]

@@ -9,7 +9,7 @@ from cazzo_server.database import db_conn, init_db
 from cazzo_server.users.authentication import now_iso
 from cazzo_server.users.manager import get_user_by_id
 from cazzo_server.users.permissions import authorize_repo, get_repo_by_id, is_global_admin
-from cazzo_server.repositories.storage import init_repo_storage, get_refs, list_branches, list_tags
+from cazzo_server.repositories.storage import init_repo_storage, get_refs, list_branches, list_tags, list_snapshots, get_snapshot, list_objects, get_object_meta, storage_stats
 
 
 class RepoError(Exception):
@@ -115,6 +115,28 @@ def list_repositories(db_path: Path, user: dict[str, Any] | None) -> list[dict[s
     return out
 
 
+def list_public_repositories(db_path: Path, *, owner_user_id: str | None = None) -> list[dict[str, Any]]:
+    ensure_db(db_path)
+    q = "SELECT * FROM repositories WHERE deleted_at IS NULL AND visibility='public'"
+    args: list[Any] = []
+    if owner_user_id:
+        q += " AND owner_user_id=?"
+        args.append(owner_user_id)
+    q += " ORDER BY created_at DESC"
+    with db_conn(db_path) as conn:
+        rows = conn.execute(q, args).fetchall()
+    return [_repo_row_to_dict(dict(r)) for r in rows]
+
+
+def count_repositories(db_path: Path) -> dict[str, int]:
+    ensure_db(db_path)
+    with db_conn(db_path) as conn:
+        total = int(conn.execute("SELECT COUNT(*) FROM repositories WHERE deleted_at IS NULL").fetchone()[0])
+        public = int(conn.execute("SELECT COUNT(*) FROM repositories WHERE deleted_at IS NULL AND visibility='public'").fetchone()[0])
+        private = int(conn.execute("SELECT COUNT(*) FROM repositories WHERE deleted_at IS NULL AND visibility='private'").fetchone()[0])
+    return {"total": total, "public": public, "private": private}
+
+
 def update_repository(db_path: Path, repo_id: str, user: dict[str, Any] | None, *, name: str | None = None, description: str | None = None, visibility: str | None = None) -> dict[str, Any]:
     repo, _role, err = authorize_repo(db_path, repo_id, user, "admin")
     if err == "not_found":
@@ -199,6 +221,69 @@ def list_repo_tags(db_path: Path, repo_id: str, user: dict[str, Any] | None) -> 
     if err == "forbidden":
         raise RepoError("Permissão negada.", "forbidden")
     return list_tags(Path(repo["storage_path"]))
+
+def list_repo_snapshots(db_path: Path, repo_id: str, user: dict[str, Any] | None, limit: int = 100) -> list[dict[str, Any]]:
+    repo, _role, err = authorize_repo(db_path, repo_id, user, "read")
+    if err == "not_found":
+        raise RepoError("Repositório não encontrado.", "not_found")
+    if err == "unauthorized":
+        raise RepoError("Autenticação necessária.", "unauthorized")
+    if err == "forbidden":
+        raise RepoError("Permissão negada.", "forbidden")
+    return list_snapshots(Path(repo["storage_path"]), limit=limit)
+
+
+def get_repo_snapshot(db_path: Path, repo_id: str, user: dict[str, Any] | None, snapshot_id: str) -> dict[str, Any]:
+    repo, _role, err = authorize_repo(db_path, repo_id, user, "read")
+    if err == "not_found":
+        raise RepoError("Repositório não encontrado.", "not_found")
+    if err == "unauthorized":
+        raise RepoError("Autenticação necessária.", "unauthorized")
+    if err == "forbidden":
+        raise RepoError("Permissão negada.", "forbidden")
+    obj = get_snapshot(Path(repo["storage_path"]), snapshot_id)
+    if obj is None:
+        raise RepoError("Snapshot não encontrado.", "not_found")
+    return obj
+
+
+def list_repo_objects(db_path: Path, repo_id: str, user: dict[str, Any] | None, limit: int = 200) -> list[dict[str, Any]]:
+    repo, _role, err = authorize_repo(db_path, repo_id, user, "read")
+    if err == "not_found":
+        raise RepoError("Repositório não encontrado.", "not_found")
+    if err == "unauthorized":
+        raise RepoError("Autenticação necessária.", "unauthorized")
+    if err == "forbidden":
+        raise RepoError("Permissão negada.", "forbidden")
+    return list_objects(Path(repo["storage_path"]), limit=limit)
+
+
+def get_repo_object(db_path: Path, repo_id: str, user: dict[str, Any] | None, oid: str) -> dict[str, Any]:
+    repo, _role, err = authorize_repo(db_path, repo_id, user, "read")
+    if err == "not_found":
+        raise RepoError("Repositório não encontrado.", "not_found")
+    if err == "unauthorized":
+        raise RepoError("Autenticação necessária.", "unauthorized")
+    if err == "forbidden":
+        raise RepoError("Permissão negada.", "forbidden")
+    try:
+        obj = get_object_meta(Path(repo["storage_path"]), oid)
+    except ValueError:
+        raise RepoError("ID de objeto inválido.", "bad_request")
+    if obj is None:
+        raise RepoError("Objeto não encontrado.", "not_found")
+    return obj
+
+
+def get_repo_storage_stats(db_path: Path, repo_id: str, user: dict[str, Any] | None) -> dict[str, Any]:
+    repo, _role, err = authorize_repo(db_path, repo_id, user, "read")
+    if err == "not_found":
+        raise RepoError("Repositório não encontrado.", "not_found")
+    if err == "unauthorized":
+        raise RepoError("Autenticação necessária.", "unauthorized")
+    if err == "forbidden":
+        raise RepoError("Permissão negada.", "forbidden")
+    return storage_stats(Path(repo["storage_path"]))
 
 
 # permissions management

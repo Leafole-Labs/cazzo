@@ -1,0 +1,36 @@
+﻿<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Cazzo Server</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark">C</span>
+        <a href="#/" id="brandName" style="color:inherit;text-decoration:none">Cazzo Server</a>
+      </div>
+      <nav class="topnav" id="topnav">
+        <a href="#/" data-route="home">Home</a>
+        <a href="#/repositories" data-route="repositories">Repositories</a>
+        <a href="#/users" data-route="users" id="navUsers">Users</a>
+      </nav>
+      <div class="topbar-right" id="topbarRight">
+        <button class="gl-btn gl-btn-sm" id="themeBtn" type="button">Theme</button>
+        <a class="gl-btn gl-btn-sm" href="#/login" id="navLogin">Sign in</a>
+        <a class="gl-btn gl-btn-sm gl-btn-confirm" href="#/register" id="navRegister">Register</a>
+      </div>
+    </header>
+    <main class="page-wrap">
+      <div id="globalNotice"></div>
+      <div id="viewRoot">
+        <div class="gl-card"><div class="gl-card-body"><span class="muted">Loading…</span></div></div>
+      </div>
+    </main>
+  </div>
+  <script src="/app.js"></script>
+</body>
+</html>

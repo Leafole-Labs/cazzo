@@ -6,7 +6,7 @@ a = Analysis(
     ['scripts/pyi_entry_server.py'],
     pathex=['server/src'],
     binaries=[],
-    datas=[],
+    datas=[('server/src/cazzo_server/web', 'cazzo_server/web')],
     hiddenimports=[
         'cazzo_server',
         'cazzo_server.main',
