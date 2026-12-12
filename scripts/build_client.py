@@ -74,9 +74,18 @@ def main():
             if p.exists():
                 shutil.rmtree(p, ignore_errors=True)
 
-    if not venv.exists():
-        run([py, "-m", "venv", str(venv)], cwd=root)
     vpy = venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    needs_venv = not vpy.exists()
+    if not needs_venv:
+        # Recreate if the venv points to a missing/broken base Python (common in CI or moved workspaces).
+        probe = subprocess.run([str(vpy), "--version"], capture_output=True, text=True)
+        if probe.returncode != 0:
+            print(f"Existing build venv is broken, recreating: {venv}")
+            needs_venv = True
+    if needs_venv:
+        if venv.exists():
+            shutil.rmtree(venv, ignore_errors=True)
+        run([py, "-m", "venv", str(venv)], cwd=root)
 
     env = os.environ.copy()
     env["PYTHONPATH"] = str(root / "src")

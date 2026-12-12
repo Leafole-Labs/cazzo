@@ -46,6 +46,12 @@ jobs:
           git checkout --force FETCH_HEAD
           echo "Checked out $(git rev-parse HEAD)"
 
+      - name: Clean accidental tracked build artifacts
+        shell: bash
+        run: |
+          # Safety net: older commits may contain tracked local venv/build dirs.
+          rm -rf .build-venv .build-venv-server .venv build dist dist_docs server-data
+
       - name: Setup Python
         uses: actions/setup-python@v5
         with:

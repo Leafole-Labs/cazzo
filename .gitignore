@@ -13,6 +13,7 @@ __pycache__/
 venv/
 env/
 .build-venv/
+.build-venv-server/
 
 # Build / distribution artifacts
 build/
@@ -57,3 +58,4 @@ server-data/
 
 # Local Cazzo repo data (if present in dev workspace)
 .cazzo/
+
