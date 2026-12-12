@@ -288,6 +288,24 @@ def list_all_object_ids(storage_dir: Path) -> dict[str, list[str]]:
     return out
 
 
+def list_all_object_sizes(storage_dir: Path) -> dict[str, dict[str, int]]:
+    out: dict[str, dict[str, int]] = {'blobs': {}, 'trees': {}, 'snapshots': {}}
+    for kind in out.keys():
+        base = _kind_dir(storage_dir, kind)
+        if not base.exists():
+            continue
+        for p in base.rglob('*'):
+            if p.is_file():
+                rel = p.relative_to(base)
+                parts = rel.parts
+                oid = (parts[0] + parts[1]) if len(parts) == 2 else p.name
+                try:
+                    out[kind][oid] = p.stat().st_size
+                except Exception:
+                    pass
+    return out
+
+
 def set_branch_ref(storage_dir: Path, branch: str, snapshot_id: str | None) -> None:
     if not branch or '/' in branch.strip() or branch.strip() in ('.', '..'):
         # allow simple names only for CRP v1

@@ -792,34 +792,63 @@ def cmd_whoami(args: argparse.Namespace) -> int:
 
 
 def cmd_clone(args: argparse.Namespace) -> int:
-    res = _remote_clone(args.url, args.path)
-    _print(f"Clone conclu?do em {res.get('path')}")
+    from cazzo.cli_app.progress import ProgressReporter
+    progress = ProgressReporter()
+    _err("Cazzo Clone")
+    _err("")
+    _err("Connecting to remote...")
+    res = _remote_clone(args.url, args.path, progress=progress)
+    _err("")
+    _err("Clone completed successfully.")
+    _print(f"Clone concluído em {res.get('path')}")
     return 0
 
 
 def cmd_fetch(args: argparse.Namespace) -> int:
+    from cazzo.cli_app.progress import ProgressReporter
     repo = find_repository()
-    res = _remote_fetch(repo, args.remote, branch=args.branch)
+    progress = ProgressReporter()
+    _err("Cazzo Fetch")
+    _err("")
+    _err("Connecting to remote...")
+    res = _remote_fetch(repo, args.remote, branch=args.branch, progress=progress)
     d = res.get('downloaded', {})
-    _print(f"Fetch conclu?do de {args.remote}. objetos: snapshots={d.get('snapshots',0)} trees={d.get('trees',0)} blobs={d.get('blobs',0)}")
+    _err("")
+    _err("Fetch completed successfully.")
+    _print(f"Fetch concluído de {args.remote}. objetos: snapshots={d.get('snapshots',0)} trees={d.get('trees',0)} blobs={d.get('blobs',0)}")
     return 0
 
 
 def cmd_push(args: argparse.Namespace) -> int:
+    from cazzo.cli_app.progress import ProgressReporter
     repo = find_repository()
-    res = _remote_push(repo, args.remote, branch=args.branch)
+    progress = ProgressReporter()
+    _err("Cazzo Push")
+    _err("")
+    _err("Connecting to remote...")
+    res = _remote_push(repo, args.remote, branch=args.branch, progress=progress)
     u = res.get('uploaded', {})
-    _print(f"Push conclu?do para {args.remote} ({res.get('branch')}). novos objetos: snapshots={u.get('snapshots',0)} trees={u.get('trees',0)} blobs={u.get('blobs',0)}")
+    _err("")
+    _err("Push completed successfully.")
+    _print(f"Push concluído para {args.remote} ({res.get('branch')}). novos objetos: snapshots={u.get('snapshots',0)} trees={u.get('trees',0)} blobs={u.get('blobs',0)}")
     return 0
 
 
 def cmd_pull(args: argparse.Namespace) -> int:
+    from cazzo.cli_app.progress import ProgressReporter
     repo = find_repository()
-    res = _remote_pull(repo, args.remote, branch=args.branch)
+    progress = ProgressReporter()
+    _err("Cazzo Pull")
+    _err("")
+    _err("Connecting to remote...")
+    res = _remote_pull(repo, args.remote, branch=args.branch, progress=progress)
+    _err("")
     if res.get('updated'):
-        _print(f"Pull conclu?do. {res.get('branch')} atualizado para {str(res.get('to',''))[:12]}")
+        _err("Pull completed successfully.")
+        _print(f"Pull concluído. {res.get('branch')} atualizado para {str(res.get('to',''))[:12]}")
     else:
-        _print(f"Pull conclu?do. Sem atualiza??o ({res.get('reason','up_to_date')}).")
+        _err("Pull completed successfully (already up to date).")
+        _print(f"Pull concluído. Sem atualização ({res.get('reason','up_to_date')}).")
     return 0
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="cazzo", description="Leafole Cazzo - controle de versões distribuído")

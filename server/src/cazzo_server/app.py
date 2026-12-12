@@ -809,6 +809,36 @@ class Handler(BaseHTTPRequestHandler):
             except RepoError as e:
                 return self._repo_error(e)
 
+        # POST /api/v1/crp/repos/{id}/fetch/objects (batch download)
+        if len(parts) == 7 and parts[:4] == ["api","v1","crp","repos"] and parts[5] == "fetch" and parts[6] == "objects":
+            repo_id = parts[4]
+            try:
+                _repo = get_repository(self.config.db_path(), repo_id, self._auth_user_optional(), "read")
+                storage_dir = self._crp_storage_dir(repo_id)
+                req_objects = body.get("objects") or []
+                if not isinstance(req_objects, list) or not req_objects:
+                    return self._json(400, {"ok": False, "error": "bad_request", "message": "objects required"})
+                import base64
+                out = []
+                total_bytes = 0
+                for obj in req_objects:
+                    if not isinstance(obj, dict):
+                        return self._json(400, {"ok": False, "error": "bad_request", "message": "invalid object entry"})
+                    kind = str(obj.get("kind", "")).strip()
+                    oid = str(obj.get("id", "")).strip().lower()
+                    if kind not in ("blobs","trees","snapshots"):
+                        return self._json(400, {"ok": False, "error": "bad_request", "message": f"invalid kind: {kind}"})
+                    raw = repo_storage.read_object_bytes(storage_dir, kind, oid)
+                    if raw is None:
+                        return self._json(404, {"ok": False, "error": "not_found", "message": f"object not found: {kind}:{oid}"})
+                    total_bytes += len(raw)
+                    out.append({"kind": kind, "id": oid, "data_base64": base64.b64encode(raw).decode('ascii')})
+                return self._json(200, {"ok": True, "protocol": "crp/1", "objects": out, "count": len(out), "total_bytes": total_bytes})
+            except RepoError as e:
+                return self._repo_error(e)
+            except Exception as e:
+                return self._json(400, {"ok": False, "error": "bad_request", "message": str(e)})
+
         # POST /api/v1/crp/repos/{id}/fetch/plan
         if len(parts) == 7 and parts[:4] == ["api","v1","crp","repos"] and parts[5] == "fetch" and parts[6] == "plan":
             repo_id = parts[4]
@@ -817,14 +847,55 @@ class Handler(BaseHTTPRequestHandler):
                 storage_dir = self._crp_storage_dir(repo_id)
                 refs = list_repo_refs(self.config.db_path(), repo_id, self._auth_user_optional())
                 all_ids = repo_storage.list_all_object_ids(storage_dir)
+                sizes = repo_storage.list_all_object_sizes(storage_dir)
                 have = body.get("have") or {}
                 want = {"blobs": [], "trees": [], "snapshots": []}
+                want_sizes = {"blobs": {}, "trees": {}, "snapshots": {}}
                 for kind in want.keys():
                     have_set = set((have.get(kind) or []))
-                    want[kind] = [oid for oid in all_ids.get(kind, []) if oid not in have_set]
-                return self._json(200, {"ok": True, "protocol": "crp/1", "repo_id": repo_id, "repository": repo, "refs": refs, "want": want, "have_counts": {k: len(v) for k,v in (have or {}).items() if isinstance(v,list)}})
+                    for oid in all_ids.get(kind, []):
+                        if oid not in have_set:
+                            want[kind].append(oid)
+                            if oid in (sizes.get(kind) or {}):
+                                want_sizes[kind][oid] = sizes[kind][oid]
+                total_bytes = sum(sum(v.values()) for v in want_sizes.values())
+                return self._json(200, {"ok": True, "protocol": "crp/1", "repo_id": repo_id, "repository": repo, "refs": refs, "want": want, "want_sizes": want_sizes, "total_bytes": total_bytes, "have_counts": {k: len(v) for k,v in (have or {}).items() if isinstance(v,list)}})
             except RepoError as e:
                 return self._repo_error(e)
+
+        # POST /api/v1/crp/repos/{id}/push/objects/batch
+        if len(parts) == 8 and parts[:4] == ["api","v1","crp","repos"] and parts[5] == "push" and parts[6] == "objects" and parts[7] == "batch":
+            repo_id = parts[4]
+            try:
+                _repo = get_repository(self.config.db_path(), repo_id, self._auth_user_optional(), "write")
+                storage_dir = self._crp_storage_dir(repo_id)
+                objects = body.get("objects") or []
+                if not isinstance(objects, list) or not objects:
+                    return self._json(400, {"ok": False, "error": "bad_request", "message": "objects required"})
+                import base64
+                results = []
+                stored = 0
+                skipped = 0
+                for obj in objects:
+                    if not isinstance(obj, dict):
+                        return self._json(400, {"ok": False, "error": "bad_request", "message": "invalid object entry"})
+                    kind = str(obj.get("kind", "")).strip()
+                    oid = str(obj.get("id", "")).strip().lower()
+                    data_b64 = obj.get("data_base64")
+                    if kind not in ("blobs","trees","snapshots"):
+                        return self._json(400, {"ok": False, "error": "bad_request", "message": f"invalid kind: {kind}"})
+                    if not isinstance(data_b64, str):
+                        return self._json(400, {"ok": False, "error": "bad_request", "message": "data_base64 required"})
+                    raw = base64.b64decode(data_b64.encode('ascii'), validate=True)
+                    res = repo_storage.write_object_bytes(storage_dir, kind, oid, raw)
+                    results.append(res)
+                    if res.get('stored'): stored += 1
+                    else: skipped += 1
+                return self._json(200, {"ok": True, "protocol": "crp/1", "stored": stored, "skipped": skipped, "results": results})
+            except RepoError as e:
+                return self._repo_error(e)
+            except Exception as e:
+                return self._json(400, {"ok": False, "error": "bad_request", "message": str(e)})
 
         # POST /api/v1/crp/repos/{id}/push/objects
         if len(parts) == 7 and parts[:4] == ["api","v1","crp","repos"] and parts[5] == "push" and parts[6] == "objects":

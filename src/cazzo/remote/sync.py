@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import base64
 import json
@@ -197,36 +197,149 @@ def resolve_remote_repo(repo: Repository, remote_name: str) -> dict[str, Any]:
     return {**info, 'repository': data.get('repository')}
 
 
-def fetch(repo: Repository, remote_name: str, branch: str | None = None) -> dict[str, Any]:
+# ---- batching helpers ----
+
+def _batch_post_objects(base: str, token: str | None, repo_id: str, items: list[dict], *, progress=None) -> int:
+    """Send objects in batches. Returns number of objects sent (including already-existing)."""
+    if not items:
+        return 0
+    max_batch_bytes = 4 * 1024 * 1024
+    max_batch_count = 64
+    sent = 0
+    i = 0
+    use_batch = True
+    while i < len(items):
+        batch = []
+        batch_bytes = 0
+        while i < len(items) and len(batch) < max_batch_count:
+            it = items[i]
+            raw_len = len(it['raw'])
+            # always allow at least one item
+            if batch and (batch_bytes + raw_len) > max_batch_bytes:
+                break
+            batch.append(it)
+            batch_bytes += raw_len
+            i += 1
+        if use_batch:
+            body = {'objects': [{'kind': it['kind'], 'id': it['id'], 'data_base64': base64.b64encode(it['raw']).decode('ascii')} for it in batch]}
+            try:
+                request_json('POST', base + f'/api/v1/crp/repos/{repo_id}/push/objects/batch', token=token, body=body, timeout=120)
+            except RemoteHTTPError as e:
+                if e.status in (404, 405, 501):
+                    use_batch = False
+                    # fall through to per-object for this batch
+                else:
+                    raise
+            else:
+                sent += len(batch)
+                if progress:
+                    progress.update(phase='Sending objects', objects_delta=len(batch), bytes_delta=batch_bytes)
+                continue
+        # per-object fallback
+        for it in batch:
+            b64 = base64.b64encode(it['raw']).decode('ascii')
+            request_json('POST', base + f"/api/v1/crp/repos/{repo_id}/push/objects", token=token, body={'kind': it['kind'], 'id': it['id'], 'data_base64': b64}, timeout=120)
+            sent += 1
+            if progress:
+                progress.update(phase='Sending objects', objects_delta=1, bytes_delta=len(it['raw']))
+    return sent
+
+
+def _batch_fetch_objects(base: str, token: str | None, repo_id: str, items: list[dict], *, progress=None) -> list[tuple[str,str,bytes]]:
+    """Fetch objects in batches. items: [{kind,id,size?}] Returns list of (kind,id,raw)."""
+    if not items:
+        return []
+    max_batch_count = 64
+    max_batch_bytes = 4 * 1024 * 1024
+    out: list[tuple[str,str,bytes]] = []
+    i = 0
+    use_batch = True
+    while i < len(items):
+        batch = []
+        batch_bytes = 0
+        while i < len(items) and len(batch) < max_batch_count:
+            it = items[i]
+            sz = int(it.get('size') or 0)
+            if batch and sz and (batch_bytes + sz) > max_batch_bytes:
+                break
+            batch.append(it)
+            batch_bytes += sz
+            i += 1
+            if sz == 0 and len(batch) >= 16:
+                break
+        if use_batch:
+            body = {'objects': [{'kind': it['kind'], 'id': it['id']} for it in batch]}
+            try:
+                data = request_json('POST', base + f'/api/v1/crp/repos/{repo_id}/fetch/objects', token=token, body=body, timeout=120)
+                objs = data.get('objects') or []
+                # map by (kind,id) for safety
+                got = {(str(o.get('kind')), str(o.get('id')).lower()): base64.b64decode(o.get('data_base64').encode('ascii')) for o in objs}
+                for it in batch:
+                    raw = got.get((it['kind'], it['id'].lower()))
+                    if raw is None:
+                        raise SyncError(f"Objeto ausente na resposta batch: {it['kind']}:{it['id']}")
+                    out.append((it['kind'], it['id'], raw))
+                    if progress:
+                        progress.update(phase='Receiving objects', objects_delta=1, bytes_delta=len(raw))
+                continue
+            except RemoteHTTPError as e:
+                if e.status in (404, 405, 501):
+                    use_batch = False
+                else:
+                    raise
+        # per-object fallback
+        for it in batch:
+            raw, headers = request_bytes('GET', base + f"/api/v1/crp/repos/{repo_id}/objects/{it['id']}?kind={it['kind']}", token=token, timeout=120)
+            got_kind = headers.get('x-cazzo-object-kind', it['kind'])
+            got_id = headers.get('x-cazzo-object-id', it['id']).lower()
+            out.append((got_kind, got_id, raw))
+            if progress:
+                progress.update(phase='Receiving objects', objects_delta=1, bytes_delta=len(raw))
+    return out
+
+
+def fetch(repo: Repository, remote_name: str, branch: str | None = None, *, progress=None) -> dict[str, Any]:
     info = resolve_remote_repo(repo, remote_name)
     repo_id = (info.get('repository') or {}).get('id')
     if not repo_id:
         raise SyncError('Repositório remoto não resolvido')
+    if progress: progress.log(f"Connected to {info['base']} ({remote_name})")
     have = _local_object_ids(repo)
     plan = request_json('POST', info['base'] + f'/api/v1/crp/repos/{repo_id}/fetch/plan', token=info.get('token'), body={'have': have})
     refs = plan.get('refs') or {}
     want = plan.get('want') or {}
+    want_sizes = plan.get('want_sizes') or {}
+    total_objects = sum(len(v or []) for v in want.values())
+    total_bytes = int(plan.get('total_bytes') or sum(sum((want_sizes.get(k) or {}).values()) for k in want.keys()))
     downloaded = {'blobs':0,'trees':0,'snapshots':0}
+    if progress:
+        progress.log(f"Enumerating objects: {total_objects}")
+        progress.start('Receiving objects', total_objects=total_objects, total_bytes=(total_bytes or None))
+    items: list[dict] = []
+    for kind in ('snapshots','trees','blobs'):
+        for oid in (want.get(kind) or []):
+            sz = ((want_sizes.get(kind) or {}).get(oid))
+            items.append({'kind': kind, 'id': oid, 'size': int(sz) if sz is not None else 0})
+    fetched = _batch_fetch_objects(info['base'], info.get('token'), repo_id, items, progress=progress)
     with repo_lock(repo):
-        for kind in ('snapshots','trees','blobs'):
-            for oid in (want.get(kind) or []):
-                raw, headers = request_bytes('GET', info['base'] + f"/api/v1/crp/repos/{repo_id}/objects/{oid}?kind={kind}", token=info.get('token'))
-                got_kind = headers.get('x-cazzo-object-kind', kind)
-                got_id = headers.get('x-cazzo-object-id', oid)
-                _write_raw_object(repo, got_kind, got_id.lower(), raw)
-                downloaded[got_kind] = downloaded.get(got_kind,0) + 1
+        for kind, oid, raw in fetched:
+            _write_raw_object(repo, kind, oid.lower(), raw)
+            downloaded[kind] = downloaded.get(kind,0) + 1
         # update remote tracking refs
         for b in (refs.get('branches') or []):
             if not branch or b.get('name') == branch:
                 _write_remote_tracking_ref(repo, remote_name, b.get('name'), b.get('snapshot'))
-    return {'ok': True, 'remote': remote_name, 'downloaded': downloaded, 'refs': refs}
+    if progress:
+        progress.done()
+    return {'ok': True, 'remote': remote_name, 'downloaded': downloaded, 'refs': refs, 'total_objects': total_objects, 'total_bytes': total_bytes}
 
 
-def push(repo: Repository, remote_name: str, branch: str | None = None) -> dict[str, Any]:
+def push(repo: Repository, remote_name: str, branch: str | None = None, *, progress=None) -> dict[str, Any]:
     info = resolve_remote_repo(repo, remote_name)
     repo_id = (info.get('repository') or {}).get('id')
     if not repo_id:
         raise SyncError('Repositório remoto não resolvido')
+    if progress: progress.log(f"Connected to {info['base']} ({remote_name})")
     state = get_head_state(repo)
     local_branch = branch or state.get('branch')
     if not local_branch:
@@ -240,24 +353,35 @@ def push(repo: Repository, remote_name: str, branch: str | None = None) -> dict[
     remote_head = remote_branches.get(local_branch)
 
     # collect closure for local snapshot
+    if progress: progress.log("Enumerating objects...")
     need = _collect_snapshot_closure(repo, local_snap)
     # ask server what it has (plan with have empty gives want=all; easier: send have none and skip existing by trying? better use plan)
     plan = request_json('POST', info['base'] + f'/api/v1/crp/repos/{repo_id}/fetch/plan', token=info.get('token'), body={'have': {}})
     server_has = {k:set(v) for k,v in ((plan.get('want') or {}).items())} # want when have empty == all server has
     # actually want when have empty means server objects not in empty set => all server objects.
     missing = {'blobs':0,'trees':0,'snapshots':0}
+    to_send: list[dict] = []
+    total_bytes = 0
     for kind in ('snapshots','trees','blobs'):
         for oid in sorted(need[kind]):
             if oid in server_has.get(kind, set()):
                 continue
             p = _object_path(repo, kind, oid)
             raw = p.read_bytes()
-            b64 = base64.b64encode(raw).decode('ascii')
-            request_json('POST', info['base'] + f'/api/v1/crp/repos/{repo_id}/push/objects', token=info.get('token'), body={'kind': kind, 'id': oid, 'data_base64': b64})
+            to_send.append({'kind': kind, 'id': oid, 'raw': raw})
+            total_bytes += len(raw)
             missing[kind] += 1
+    total_objects = len(to_send)
+    if progress:
+        progress.log(f"Objects to send: {total_objects} ({total_bytes} bytes total)")
+        progress.start('Sending objects', total_objects=total_objects, total_bytes=(total_bytes or None))
+    _batch_post_objects(info['base'], info.get('token'), repo_id, to_send, progress=progress)
+    if progress:
+        progress.done()
 
     # update ref (fast-forward or create only in v1)
     # fast-forward check: remote_head must be ancestor of local_snap or None
+    if progress: progress.log('Receiving confirmation...')
     if remote_head and remote_head != local_snap:
         if not _is_ancestor(repo, remote_head, local_snap):
             raise SyncError(f'Push rejeitado: atualização non-fast-forward em {local_branch} (remoto tem {remote_head[:12]})')
@@ -267,7 +391,7 @@ def push(repo: Repository, remote_name: str, branch: str | None = None) -> dict[
         res = {'ok': True, 'noop': True}
 
     _write_remote_tracking_ref(repo, remote_name, local_branch, local_snap)
-    return {'ok': True, 'remote': remote_name, 'branch': local_branch, 'uploaded': missing, 'result': res, 'remote_head_before': remote_head, 'local_snapshot': local_snap}
+    return {'ok': True, 'remote': remote_name, 'branch': local_branch, 'uploaded': missing, 'result': res, 'remote_head_before': remote_head, 'local_snapshot': local_snap, 'total_objects': total_objects, 'total_bytes': total_bytes}
 
 
 def _is_ancestor(repo: Repository, ancestor: str, descendant: str) -> bool:
@@ -290,12 +414,13 @@ def _is_ancestor(repo: Repository, ancestor: str, descendant: str) -> bool:
     return False
 
 
-def clone(url: str, dest: str | None = None, *, token_server: str | None = None) -> dict[str, Any]:
+def clone(url: str, dest: str | None = None, *, token_server: str | None = None, progress=None) -> dict[str, Any]:
     info = _parse_remote_url(url)
     server = info['base']
     tok = get_server_token(server)
     token = (tok or {}).get('token')
     # resolve remote repo
+    if progress: progress.log(f"Connecting to {server}...")
     data = request_json('POST', server + '/api/v1/crp/repos/resolve', token=token, body={'owner': info['owner'], 'name': info['name']})
     remote_repo = data.get('repository') or {}
     repo_id = remote_repo.get('id')
@@ -313,12 +438,21 @@ def clone(url: str, dest: str | None = None, *, token_server: str | None = None)
     refs = request_json('GET', server + f'/api/v1/crp/repos/{repo_id}/refs', token=token).get('refs') or {}
     plan = request_json('POST', server + f'/api/v1/crp/repos/{repo_id}/fetch/plan', token=token, body={'have': {}})
     want = plan.get('want') or {}
+    want_sizes = plan.get('want_sizes') or {}
+    total_objects = sum(len(v or []) for v in want.values())
+    total_bytes = int(plan.get('total_bytes') or sum(sum((want_sizes.get(k) or {}).values()) for k in want.keys()))
+    if progress:
+        progress.log(f"Enumerating objects: {total_objects}")
+        progress.start('Receiving objects', total_objects=total_objects, total_bytes=(total_bytes or None))
+    items: list[dict] = []
     for kind in ('snapshots','trees','blobs'):
         for oid in (want.get(kind) or []):
-            raw, headers = request_bytes('GET', server + f"/api/v1/crp/repos/{repo_id}/objects/{oid}?kind={kind}", token=token)
-            got_kind = headers.get('x-cazzo-object-kind', kind)
-            got_id = headers.get('x-cazzo-object-id', oid)
-            _write_raw_object(repo, got_kind, got_id.lower(), raw)
+            sz = ((want_sizes.get(kind) or {}).get(oid))
+            items.append({'kind': kind, 'id': oid, 'size': int(sz) if sz is not None else 0})
+    fetched = _batch_fetch_objects(server, token, repo_id, items, progress=progress)
+    for kind, oid, raw in fetched:
+        _write_raw_object(repo, kind, oid.lower(), raw)
+    if progress: progress.done()
 
     # set refs
     default_branch = remote_repo.get('default_branch') or 'main'
@@ -332,6 +466,7 @@ def clone(url: str, dest: str | None = None, *, token_server: str | None = None)
 
     # materialize working tree
     if snap:
+        if progress: progress.log('Applying changes...')
         from cazzo.core.engine import _materialize_files, _write_index_state
         files = flatten_tree(repo, read_snapshot(repo, snap)['tree'])
         _materialize_files(repo, files)
@@ -340,9 +475,9 @@ def clone(url: str, dest: str | None = None, *, token_server: str | None = None)
     return {'ok': True, 'path': str(target), 'repository': remote_repo, 'refs': refs}
 
 
-def pull(repo: Repository, remote_name: str, branch: str | None = None) -> dict[str, Any]:
+def pull(repo: Repository, remote_name: str, branch: str | None = None, *, progress=None) -> dict[str, Any]:
     # fetch first
-    f = fetch(repo, remote_name, branch=branch)
+    f = fetch(repo, remote_name, branch=branch, progress=progress)
     state = get_head_state(repo)
     local_branch = branch or state.get('branch')
     if not local_branch:
@@ -355,6 +490,7 @@ def pull(repo: Repository, remote_name: str, branch: str | None = None) -> dict[
         return {'ok': True, 'fetched': f, 'updated': False, 'reason': 'up_to_date'}
     # fast-forward only when safe
     from cazzo.core.engine import compute_status
+    if progress: progress.log('Resolving objects...')
     status = compute_status(repo)
     dirty = bool(status.get('has_staged')) or any(status.get('unstaged',{}).get(k) for k in ('added','modified','removed','renamed')) or bool(status.get('untracked'))
     if dirty:
@@ -362,6 +498,7 @@ def pull(repo: Repository, remote_name: str, branch: str | None = None) -> dict[
     if local_snap and not _is_ancestor(repo, local_snap, remote_snap):
         raise SyncError('Pull não-fast-forward não suportado automaticamente nesta versão (históricos divergiram)')
     # apply
+    if progress: progress.log('Applying changes...')
     from cazzo.core.engine import _materialize_files, _write_index_state
     head_files = flatten_tree(repo, read_snapshot(repo, local_snap)['tree']) if local_snap else {}
     target_files = flatten_tree(repo, read_snapshot(repo, remote_snap)['tree'])
