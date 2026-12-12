@@ -21,7 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-14, macos-15]
+        os: [windows-latest, ubuntu-latest, macos-latest, macos-15]
     steps:
       - name: Checkout (SHA-256 repo compatible)
         shell: bash
@@ -90,3 +90,4 @@ jobs:
           name: cazzo-server-${{ matrix.os }}
           path: dist/server/**
           if-no-files-found: error
+
