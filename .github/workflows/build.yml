@@ -23,13 +23,28 @@ jobs:
       matrix:
         os: [windows-latest, ubuntu-latest, macos-14, macos-15]
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          # Use the named ref (not a bare SHA refspec). This avoids fetch failures on
-          # SHA-256 repositories where fetching an object SHA as a remote ref can fail.
-          ref: ${{ github.ref }}
-          fetch-depth: 1
+      - name: Checkout (SHA-256 repo compatible)
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          git version
+          # This repository uses Git object format SHA-256. actions/checkout initializes
+          # a SHA-1 repo by default, which causes: "mismatched algorithms: client sha1; server sha256".
+          # Initialize explicitly as SHA-256 and fetch the named ref.
+          git init --object-format=sha256 .
+          git config --local gc.auto 0
+          git config --local --add safe.directory "$(pwd)"
+          git remote add origin "https://github.com/${REPO}"
+          AUTH_B64=$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\r\n')
+          git -c protocol.version=2 \
+              -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${AUTH_B64}" \
+              fetch --no-tags --prune --no-recurse-submodules --depth=1 origin "$REF"
+          git checkout --force FETCH_HEAD
+          echo "Checked out $(git rev-parse HEAD)"
 
       - name: Setup Python
         uses: actions/setup-python@v5
