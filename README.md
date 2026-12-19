@@ -233,7 +233,7 @@ Not implemented yet:
 
 ## License
 
-This project is licensed under the MIT License. See [LICENSE](LICENSE) for details.
+This project is licensed under the Leafense V1 License. See [LICENSE](LICENSE) for details.
 
 ## Credits
 
