@@ -344,3 +344,24 @@ def update_branch_ref_atomic(storage_dir: Path, branch: str, *, old: str | None,
             head['detached'] = False
             _atomic_write_bytes(head_path, (json.dumps(head, ensure_ascii=False, indent=2) + '\n').encode('utf-8'))
     return {'ok': True, 'branch': branch, 'old': old, 'new': new}
+
+
+def update_tag_ref_atomic(storage_dir: Path, tag: str, *, old: str | None, new: str | None) -> dict[str, Any]:
+    tag = (tag or '').strip()
+    if not tag or any(c in tag for c in '\\/:*?"<>|') or tag in ('.', '..'):
+        raise RepoError("bad_request", f"Invalid tag name: {tag}")
+    ref = _cazzo_dir(storage_dir) / "refs" / "tags" / tag
+    ref.parent.mkdir(parents=True, exist_ok=True)
+    cur = ref.read_text(encoding='utf-8').strip() if ref.exists() else None
+    cur = cur or None
+    if (old or None) != (cur or None):
+        return {"ok": False, "error": "ref_conflict", "message": "Tag ref conflict", "tag": tag, "current": cur, "expected_old": old}
+    # never silently move an existing tag to a different snapshot
+    if cur and new and cur != new:
+        return {"ok": False, "error": "tag_conflict", "message": "Tag already exists and points to a different snapshot", "tag": tag, "current": cur, "requested": new}
+    if new is None:
+        if ref.exists():
+            ref.unlink()
+    else:
+        _atomic_write_bytes(ref, (new + "\n").encode('utf-8'))
+    return {"ok": True, "tag": tag, "old": old, "new": new}

@@ -485,6 +485,21 @@ def diff_maps(a: dict[str, FileEntry], b: dict[str, FileEntry]) -> list[dict[str
     return changes
 
 
+def files_for_ref(repo: Repository, ref: str | None) -> dict[str, FileEntry]:
+    # None/'HEAD' => head snapshot
+    snap_id = resolve_snapshot_ref(repo, ref)
+    if not snap_id:
+        # empty ref/unknown
+        if ref is None:
+            return get_head_files(repo)
+        raise CazzoError(f"Ref/snapshot não encontrado: {ref}")
+    snap = read_snapshot(repo, snap_id)
+    tree_id = snap.get('tree')
+    if not isinstance(tree_id, str):
+        raise CazzoError(f"Snapshot inválido: {snap_id}")
+    return flatten_tree(repo, tree_id)
+
+
 def diff_working_vs_head(repo: Repository) -> list[dict[str, Any]]:
     return diff_maps(get_head_files(repo), scan_working_files(repo, write_objects=False))
 
@@ -1073,6 +1088,73 @@ def recover(repo: Repository) -> dict[str, Any]:
         report = {"ok": len(errors) == 0, "actions": actions, "warnings": warnings, "errors": errors}
         atomic_write_json(repo.cazzo_dir / 'logs' / 'last-recover.json', report)
         return report
+
+
+def checkout_ref(repo: Repository, ref: str, force: bool = False) -> dict[str, Any]:
+    # Checkout a branch (attached) or a tag/snapshot (detached HEAD).
+    from cazzo.storage.repository import resolve_named_ref
+    with repo_lock(repo):
+        _ensure_repo_layout_compat(repo)
+        info = resolve_named_ref(repo, ref)
+        if info is None:
+            raise CazzoError(f"Ref não encontrada: '{ref}'")
+        kind = info.get('kind')
+        snap = info.get('snapshot')
+        name = info.get('name')
+        status = compute_status(repo)
+        if (status.get('added') or status.get('modified') or status.get('removed')) and not force:
+            raise CazzoError("Existem alterações pendentes. Faça snapshot/commit ou use --force.")
+        # branch checkout => attached
+        if kind == 'branch':
+            return _checkout_branch(repo, name, force=True)  # already checked
+        # tag/snapshot/head-detached => detached
+        if not snap:
+            raise CazzoError(f"Ref '{ref}' não possui snapshot associado.")
+        s = read_snapshot(repo, snap)
+        tree_id = s.get('tree')
+        if not isinstance(tree_id, str):
+            raise CazzoError(f"Snapshot inválido: {snap}")
+        target_files = flatten_tree(repo, tree_id)
+        _materialize_files(repo, target_files)
+        set_head_state(repo, branch=None, snapshot=snap, detached=True)
+        _write_index_state(repo, target_files, snap)
+        clear_staged(repo, snap)
+        _append_op(repo, {"action": "checkout", "ref": ref, "kind": kind, "snapshot": snap, "force": force})
+        return {"ref": ref, "kind": kind, "snapshot": snap, "detached": True}
+
+
+def _checkout_branch(repo: Repository, name: str, force: bool = False) -> dict[str, Any]:
+    branch_path = repo.branches_dir / name
+    if not branch_path.exists():
+        raise CazzoError(f"Branch '{name}' não existe.")
+    snap = get_branch_snapshot(repo, name)
+    if snap:
+        s = read_snapshot(repo, snap)
+        tree_id = s.get('tree')
+        if not isinstance(tree_id, str):
+            raise CazzoError(f"Snapshot da branch inválido: {snap}")
+        target_files = flatten_tree(repo, tree_id)
+        _materialize_files(repo, target_files)
+        set_head_state(repo, branch=name, snapshot=snap, detached=False)
+        _write_index_state(repo, target_files, snap)
+        clear_staged(repo, snap)
+    else:
+        current = scan_working_files(repo, write_objects=True)
+        if current:
+            for rel in list(current.keys()):
+                abs_path = repo.root / Path(*rel.split('/'))
+                _ensure_within_root(repo.root, abs_path)
+                if abs_path.exists() or abs_path.is_symlink():
+                    if abs_path.is_dir() and not abs_path.is_symlink():
+                        shutil.rmtree(abs_path)
+                    else:
+                        abs_path.unlink()
+                _cleanup_empty_dirs(repo.root, abs_path.parent)
+        set_head_state(repo, branch=name, snapshot=None, detached=False)
+        _write_index_state(repo, {}, None)
+        clear_staged(repo, None)
+    _append_op(repo, {"action": "switch", "branch": name, "snapshot": snap, "force": force})
+    return {"branch": name, "snapshot": snap, "detached": False}
 
 
 def switch_branch(repo: Repository, name: str, force: bool = False) -> dict[str, Any]:

@@ -246,17 +246,54 @@ def cmd_log(args: argparse.Namespace) -> int:
 
 def cmd_diff(args: argparse.Namespace) -> int:
     repo = find_repository()
-    from cazzo.core.engine import diff_staged, diff_unstaged, render_diff
-    changes = diff_staged(repo) if getattr(args, 'staged', False) else diff_unstaged(repo)
-    target = args.file or args.path
+    from cazzo.core.engine import diff_staged, diff_unstaged, render_diff, files_for_ref, diff_maps, scan_working_files
+    from cazzo.storage.repository import resolve_named_ref
+
+    refs = list(getattr(args, 'refs', None) or [])
+    # backward compat: old positional path
+    if not refs and getattr(args, 'path', None):
+        refs = [args.path]
+
+    staged = bool(getattr(args, 'staged', False) or getattr(args, 'cached', False))
+    target = args.file
+    changes = None
+    label = None
+
+    if staged:
+        changes = diff_staged(repo)
+        label = 'index..HEAD'
+    elif len(refs) == 2:
+        a, b = refs
+        changes = diff_maps(files_for_ref(repo, a), files_for_ref(repo, b))
+        label = f'{a}..{b}'
+    elif len(refs) == 1:
+        r = refs[0]
+        # if resolves as ref, diff ref -> working tree; else treat as path filter
+        info = None
+        try:
+            info = resolve_named_ref(repo, r)
+        except Exception:
+            info = None
+        if info is not None:
+            changes = diff_maps(files_for_ref(repo, r), scan_working_files(repo, write_objects=False))
+            label = f'{r}..working'
+        else:
+            # path filter on unstaged diff
+            target = target or r
+            changes = diff_unstaged(repo)
+            label = 'index..working'
+    else:
+        changes = diff_unstaged(repo)
+        label = 'index..working'
+
     if target:
         pf = target.replace('\\','/')
-        changes = [c for c in changes if c['path'] == pf]
+        changes = [c for c in changes if c['path'] == pf or c.get('old_path') == pf]
     total = len(changes)
     shown = changes[:args.limit] if args.limit and args.limit > 0 else changes
     if args.name_only:
         if args.json:
-            _print(json.dumps({"total": total, "shown": len(shown), "changes": shown}, ensure_ascii=False))
+            _print(json.dumps({"total": total, "shown": len(shown), "changes": shown, "range": label}, ensure_ascii=False))
         else:
             if not shown:
                 _print("Sem diferenças.")
@@ -274,18 +311,22 @@ def cmd_diff(args: argparse.Namespace) -> int:
             "total": total,
         }
         if args.json:
-            _print(json.dumps({"summary": summary, "total": total, "shown": len(shown), "changes": shown}, ensure_ascii=False))
+            _print(json.dumps({"summary": summary, "total": total, "shown": len(shown), "changes": shown, "range": label}, ensure_ascii=False))
         else:
             if not shown:
                 _print("Sem diferenças.")
             for c in shown:
-                _print(f"{c['status']}\t{c['path']}")
+                prefix = c['status']
+                if c.get('old_path'):
+                    _print(f"{prefix}\t{c['old_path']} -> {c['path']}")
+                else:
+                    _print(f"{prefix}\t{c['path']}")
             _print(f"Resumo: {summary['added']} adicionados, {summary['modified']} modificados, {summary['removed']} removidos, {summary['renamed']} renomeados (total {total})")
             if len(shown) < total:
                 _print(f"... ({total-len(shown)} restantes; use --limit 0 para ver tudo)")
         return 0
     if args.json:
-        _print(json.dumps({"total": total, "shown": len(shown), "changes": shown}, ensure_ascii=False))
+        _print(json.dumps({"total": total, "shown": len(shown), "changes": shown, "range": label}, ensure_ascii=False))
         return 0
     out = render_diff(repo, shown, unified=getattr(args,'unified',3))
     if len(shown) < total:
@@ -399,6 +440,20 @@ def cmd_config(args: argparse.Namespace) -> int:
     raise CazzoError("Use --list, --get CHAVE ou --set CHAVE VALOR.")
 
 
+def cmd_checkout(args: argparse.Namespace) -> int:
+    repo = find_repository()
+    from cazzo.core.engine import checkout_ref
+    r = checkout_ref(repo, args.ref, force=args.force)
+    if args.json:
+        _print(json.dumps({"ok": True, **r}, ensure_ascii=False))
+    else:
+        if r.get('detached'):
+            _print(f"HEAD detached em {str(r.get('snapshot',''))[:12]} ({r.get('kind')}:{r.get('ref')})")
+        else:
+            _print(f"Branch atual: {r.get('branch')}")
+    return 0
+
+
 def cmd_branch(args: argparse.Namespace) -> int:
     repo = find_repository()
     action = args.action
@@ -456,10 +511,16 @@ def cmd_tag(args: argparse.Namespace) -> int:
         _print(json.dumps(tags, ensure_ascii=False) if args.json else ("\n".join([f"{t['name']}\t{t.get('type')}\t{(t.get('snapshot') or '')[:12]}" for t in tags]) or "(nenhuma tag)"))
         return 0
     if action == "create":
-        if not args.name or not args.snapshot:
-            raise CazzoError("Uso: cazzo tag create <nome> <snapshot> [--annotated --message ...]")
-        r = create_tag(repo, args.name, args.snapshot, annotated=args.annotated, message=args.message)
-        _print(json.dumps(r, ensure_ascii=False) if args.json else f"Tag criada: {r['name']}")
+        if not args.name:
+            raise CazzoError("Uso: cazzo tag create <nome> [snapshot|commit] [--annotated --message ...]")
+        target = args.snapshot
+        if not target:
+            from cazzo.core.engine import get_head_snapshot_id
+            target = get_head_snapshot_id(repo)
+        if not target:
+            raise CazzoError("Nenhum snapshot/commit para marcar (HEAD vazio). Informe um alvo.")
+        r = create_tag(repo, args.name, target, annotated=args.annotated, message=args.message)
+        _print(json.dumps(r, ensure_ascii=False) if args.json else f"Tag criada: {r['name']} -> {str(r.get('snapshot',''))[:12]}")
         return 0
     if action == "show":
         if not args.name:
@@ -520,7 +581,7 @@ def cmd_merge(args: argparse.Namespace) -> int:
     if action == "run":
         if not args.source:
             raise CazzoError("Informe a branch/origem para merge.")
-        r = start_merge(repo, args.source)
+        r = start_merge(repo, args.source, no_commit=bool(getattr(args,'no_commit',False)), message=getattr(args,'message',None))
         if args.json:
             _print(json.dumps(r, ensure_ascii=False))
         else:
@@ -885,10 +946,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_log.add_argument("--json", action="store_true")
     p_log.set_defaults(func=cmd_log)
 
-    p_diff = sub.add_parser("diff", help="Mostra diferenças (working tree vs índice; use --staged para índice vs snapshot)")
-    p_diff.add_argument("path", nargs="?")
+    p_diff = sub.add_parser("diff", help="Mostra diferenças (working tree, índice, commits/branches/tags)")
+    p_diff.add_argument("refs", nargs="*", help="Opcional: [ref] ou [ref_a ref_b] (ou caminho para filtro)")
     p_diff.add_argument("--file", dest='file')
-    p_diff.add_argument("--staged", action="store_true")
+    p_diff.add_argument("--staged", action="store_true", help="Compara índice vs HEAD")
+    p_diff.add_argument("--cached", action="store_true", help="Alias de --staged")
     p_diff.add_argument("--name-only", action="store_true")
     p_diff.add_argument("--stat", action="store_true")
     p_diff.add_argument("--summary", action="store_true")
@@ -902,6 +964,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_restore.add_argument("--force", action="store_true")
     p_restore.add_argument("--json", action="store_true")
     p_restore.set_defaults(func=cmd_restore)
+
+    p_checkout = sub.add_parser("checkout", help="Alterna para branch, tag ou snapshot")
+    p_checkout.add_argument("ref")
+    p_checkout.add_argument("--force", action="store_true")
+    p_checkout.add_argument("--json", action="store_true")
+    p_checkout.set_defaults(func=cmd_checkout)
 
     p_fsck = sub.add_parser("fsck", help="Verifica integridade do repositório")
     p_fsck.add_argument("--json", action="store_true")
@@ -927,7 +995,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_branch.set_defaults(func=cmd_branch)
 
     p_tag = sub.add_parser("tag", help="Gerencia tags")
-    p_tag.add_argument("action", choices=["list", "create", "show", "delete"])
+    p_tag.add_argument("action", nargs="?", default="list", choices=["list", "create", "show", "delete"])
     p_tag.add_argument("name", nargs="?")
     p_tag.add_argument("snapshot", nargs="?")
     p_tag.add_argument("--annotated", action="store_true")
@@ -948,6 +1016,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_merge.add_argument("--ours", action="store_true")
     p_merge.add_argument("--theirs", action="store_true")
     p_merge.add_argument("--manual", action="store_true")
+    p_merge.add_argument("--no-commit", dest='no_commit', action="store_true")
+    p_merge.add_argument("--message", "-m", dest='message')
     p_merge.add_argument("--json", action="store_true")
     p_merge.set_defaults(func=cmd_merge)
 

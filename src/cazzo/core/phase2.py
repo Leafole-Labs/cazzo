@@ -688,7 +688,7 @@ def _write_merge_conflict_file(repo: Repository, path: str, ours: FileEntry | No
     abs_path.write_text(''.join(content), encoding='utf-8')
 
 
-def start_merge(repo: Repository, source: str) -> dict[str, Any]:
+def start_merge(repo: Repository, source: str, *, no_commit: bool = False, message: str | None = None) -> dict[str, Any]:
     with repo_lock(repo):
         if _merge_state(repo):
             raise CazzoError("Já existe um merge em andamento. Resolva, continue ou aborte.")
@@ -711,9 +711,23 @@ def start_merge(repo: Repository, source: str) -> dict[str, Any]:
             return {"noop": True, "message": "Nada para mesclar."}
 
         status_now = compute_status(repo)
-        if status_now["added"] or status_now["modified"] or status_now["removed"]:
-            raise CazzoError("Existem alterações pendentes. Faça snapshot ou restaure antes do merge.")
+        if status_now["added"] or status_now["modified"] or status_now["removed"] or status_now.get("has_staged"):
+            raise CazzoError("Existem alterações pendentes. Faça snapshot/commit ou restaure antes do merge.")
 
+        # fast-forward / already up to date
+        base_snapshot = find_common_ancestor(repo, target_snapshot, source_snapshot)
+        if base_snapshot == target_snapshot:
+            source_files = flatten_tree(repo, read_snapshot(repo, source_snapshot).get('tree'))
+            _materialize_files(repo, source_files)
+            set_branch_snapshot(repo, target_branch, source_snapshot)
+            set_head_state(repo, branch=target_branch, snapshot=source_snapshot, detached=False)
+            from cazzo.core.engine import _write_index_state, clear_staged
+            _write_index_state(repo, source_files, source_snapshot)
+            clear_staged(repo, source_snapshot)
+            _append_op(repo, {"action": "merge_fast_forward", "source": source, "source_snapshot": source_snapshot, "target": target_branch, "target_snapshot": target_snapshot})
+            return {"merged": True, "fast_forward": True, "snapshot": source_snapshot, "parents": [target_snapshot], "conflicts": []}
+        if base_snapshot == source_snapshot:
+            return {"noop": True, "message": "Já está atualizado (already up to date)."}
         base_snapshot = find_common_ancestor(repo, target_snapshot, source_snapshot)
         base_files = flatten_tree(repo, read_snapshot(repo, base_snapshot).get("tree")) if base_snapshot else {}
         ours_files = flatten_tree(repo, read_snapshot(repo, target_snapshot).get("tree"))
@@ -794,11 +808,21 @@ def start_merge(repo: Repository, source: str) -> dict[str, Any]:
             "conflicts": conflicts,
             "resolved": [],
             "pre_merge_snapshot": target_snapshot,
+            "no_commit": bool(no_commit),
+            "message": (message or None),
         }
         _save_merge_state(repo, merge_state)
         _append_op(repo, {"action": "merge_start", "source": source, "source_snapshot": source_snapshot, "target": target_branch, "conflicts": conflicts})
 
         if not conflicts:
+            if no_commit:
+                # leave merged result in working tree/index, no commit
+                from cazzo.core.engine import _write_index_state
+                files2 = scan_working_files(repo, write_objects=True)
+                _write_index_state(repo, files2, target_snapshot)
+                _save_merge_state(repo, None)
+                _append_op(repo, {"action": "merge_no_commit", "source": source_snapshot, "target": target_snapshot})
+                return {"merged": False, "no_commit": True, "conflicts": [], "staged": True, "base_snapshot": base_snapshot, "source_snapshot": source_snapshot, "target_snapshot": target_snapshot}
             # complete immediately (inline to avoid re-lock)
             files2 = scan_working_files(repo, write_objects=True)
             tree_id2 = build_tree_from_files(repo, files2)
@@ -810,7 +834,7 @@ def start_merge(repo: Repository, source: str) -> dict[str, Any]:
                 "parents": [target_snapshot, source_snapshot],
                 "author": os.environ.get("CAZZO_AUTHOR") or os.environ.get("USERNAME") or os.environ.get("USER") or "unknown",
                 "created_at": now_iso(),
-                "message": f"Merge {source} into {target_branch}",
+                "message": (message or f"Merge {source} into {target_branch}"),
                 "merge": {"source": source, "source_snapshot": source_snapshot, "target_branch": target_branch, "target_snapshot": target_snapshot, "base_snapshot": base_snapshot},
             }
             snap_id = write_snapshot(repo, snap)
@@ -900,6 +924,7 @@ def merge_continue(repo: Repository) -> dict[str, Any]:
         tree_id = build_tree_from_files(repo, files)
         target = st["target_snapshot"]
         source = st["source_snapshot"]
+        msg = st.get('message') or f"Merge {st.get('source')} into {st.get('target_branch')}"
         snap = {
             "type": "snapshot",
             "version": 1,
@@ -908,7 +933,7 @@ def merge_continue(repo: Repository) -> dict[str, Any]:
             "parents": [target, source],
             "author": os.environ.get("CAZZO_AUTHOR") or os.environ.get("USERNAME") or os.environ.get("USER") or "unknown",
             "created_at": now_iso(),
-            "message": f"Merge {st.get('source')} into {st.get('target_branch')}",
+            "message": msg,
             "merge": {"source": st.get("source"), "source_snapshot": source, "target_branch": st.get("target_branch"), "target_snapshot": target, "base_snapshot": st.get("base_snapshot")},
         }
         snap_id = write_snapshot(repo, snap)

@@ -85,3 +85,21 @@ Body: `{ "updates": [{ "branch": "main", "old": "<snap|null>", "new": "<snap|nul
 - No pack/delta negotiation; plan is by object ID lists.
 - `pull` is fast-forward only (no automatic merge for divergent histories).
 - CRP E2E automated test covers the happy path; more conflict/permission/network-interruption tests are still needed.
+
+
+## Extensões compatíveis (implementadas)
+
+### Batch de objetos (opcional, compatível)
+- `POST /api/v1/crp/repos/{id}/push/objects/batch`
+  - Body: `{ "objects": [{"kind":"blobs|trees|snapshots","id":"...","data_base64":"..."}, ...] }`
+  - Resposta: `{ ok, protocol:"crp/1", stored, skipped, results:[...] }`
+- `POST /api/v1/crp/repos/{id}/fetch/objects`
+  - Body: `{ "objects": [{"kind":"...","id":"..."}, ...] }`
+  - Resposta: `{ ok, protocol:"crp/1", objects:[{kind,id,data_base64}, ...], count, total_bytes }`
+
+Clientes novos tentam batch e fazem fallback automático para os endpoints por-objeto (`404/405/501`) para compatibilidade com servidores antigos.
+
+### Refs de tag em push
+- `POST /api/v1/crp/repos/{id}/push/refs` aceita updates com `kind:"tag"` (ou campo `tag`) além de `branch`.
+- O servidor valida existência/integridade do snapshot referenciado e rejeita mover tag existente para snapshot diferente (sem sobrescrita silenciosa).
+- `GET /api/v1/crp/repos/{id}/refs` continua retornando `tags`; clientes novos sincronizam tags no fetch/push/clone (sem sobrescrever tag local divergente).

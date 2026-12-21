@@ -298,6 +298,63 @@ def _batch_fetch_objects(base: str, token: str | None, repo_id: str, items: list
     return out
 
 
+def _list_local_tags(repo: Repository) -> dict[str, str]:
+    out: dict[str, str] = {}
+    tdir = repo.tags_dir
+    if not tdir.exists():
+        return out
+    for p in sorted(tdir.iterdir()):
+        if not p.is_file():
+            continue
+        raw = p.read_text(encoding='utf-8').strip()
+        if not raw:
+            continue
+        snap = None
+        try:
+            data = json.loads(raw)
+            if isinstance(data, dict):
+                snap = data.get('snapshot')
+        except Exception:
+            snap = raw
+        if snap:
+            out[p.name] = str(snap)
+    return out
+
+
+def _write_local_tag_if_safe(repo: Repository, name: str, snapshot_id: str) -> str:
+    repo.tags_dir.mkdir(parents=True, exist_ok=True)
+    p = repo.tags_dir / name
+    if p.exists():
+        raw = p.read_text(encoding='utf-8').strip()
+        cur = None
+        try:
+            data = json.loads(raw)
+            if isinstance(data, dict):
+                cur = data.get('snapshot')
+        except Exception:
+            cur = raw or None
+        if cur == snapshot_id:
+            return 'exists'
+        # do not silently move tag
+        return 'conflict'
+    atomic_write_text(p, snapshot_id + '\n')
+    return 'created'
+
+
+def _sync_tags_from_remote(repo: Repository, refs: dict[str, Any], *, progress=None) -> dict[str, int]:
+    stats = {'created': 0, 'exists': 0, 'conflict': 0}
+    for t in (refs.get('tags') or []):
+        name = t.get('name')
+        snap = t.get('snapshot')
+        if not name or not snap:
+            continue
+        r = _write_local_tag_if_safe(repo, name, snap)
+        stats[r] = stats.get(r, 0) + 1
+        if r == 'conflict' and progress:
+            progress.log(f"Tag '{name}' local difere do remoto; mantida local (sem sobrescrever).")
+    return stats
+
+
 def fetch(repo: Repository, remote_name: str, branch: str | None = None, *, progress=None) -> dict[str, Any]:
     info = resolve_remote_repo(repo, remote_name)
     repo_id = (info.get('repository') or {}).get('id')
@@ -329,9 +386,10 @@ def fetch(repo: Repository, remote_name: str, branch: str | None = None, *, prog
         for b in (refs.get('branches') or []):
             if not branch or b.get('name') == branch:
                 _write_remote_tracking_ref(repo, remote_name, b.get('name'), b.get('snapshot'))
+        tag_stats = _sync_tags_from_remote(repo, refs, progress=progress)
     if progress:
         progress.done()
-    return {'ok': True, 'remote': remote_name, 'downloaded': downloaded, 'refs': refs, 'total_objects': total_objects, 'total_bytes': total_bytes}
+    return {'ok': True, 'remote': remote_name, 'downloaded': downloaded, 'refs': refs, 'total_objects': total_objects, 'total_bytes': total_bytes, 'tags': tag_stats}
 
 
 def push(repo: Repository, remote_name: str, branch: str | None = None, *, progress=None) -> dict[str, Any]:
@@ -391,7 +449,22 @@ def push(repo: Repository, remote_name: str, branch: str | None = None, *, progr
         res = {'ok': True, 'noop': True}
 
     _write_remote_tracking_ref(repo, remote_name, local_branch, local_snap)
-    return {'ok': True, 'remote': remote_name, 'branch': local_branch, 'uploaded': missing, 'result': res, 'remote_head_before': remote_head, 'local_snapshot': local_snap, 'total_objects': total_objects, 'total_bytes': total_bytes}
+
+    # push tags (safe: do not overwrite remote tags pointing elsewhere)
+    tag_results = []
+    local_tags = _list_local_tags(repo)
+    remote_tags = {t.get('name'): t.get('snapshot') for t in ((remote_refs.get('refs') or {}).get('tags') or []) if t.get('name')}
+    for tname, tsnap in local_tags.items():
+        remote_snap = remote_tags.get(tname)
+        if remote_snap == tsnap:
+            continue
+        if remote_snap and remote_snap != tsnap:
+            tag_results.append({'tag': tname, 'ok': False, 'skipped': 'conflict', 'remote': remote_snap, 'local': tsnap})
+            continue
+        # ensure tag target snapshot exists on server (it should, as part of history) then create tag ref
+        tr = request_json('POST', info['base'] + f'/api/v1/crp/repos/{repo_id}/push/refs', token=info.get('token'), body={'updates':[{'kind':'tag','tag': tname, 'old': remote_snap, 'new': tsnap}]})
+        tag_results.append({'tag': tname, 'ok': tr.get('ok', True)})
+    return {'ok': True, 'remote': remote_name, 'branch': local_branch, 'uploaded': missing, 'result': res, 'remote_head_before': remote_head, 'local_snapshot': local_snap, 'total_objects': total_objects, 'total_bytes': total_bytes, 'tags': tag_results}
 
 
 def _is_ancestor(repo: Repository, ancestor: str, descendant: str) -> bool:
@@ -459,6 +532,7 @@ def clone(url: str, dest: str | None = None, *, token_server: str | None = None,
     for b in (refs.get('branches') or []):
         set_branch_snapshot(repo, b['name'], b.get('snapshot'))
         _write_remote_tracking_ref(repo, 'origin', b['name'], b.get('snapshot'))
+    _sync_tags_from_remote(repo, refs, progress=progress)
     head = refs.get('head') or {}
     head_branch = (head.get('ref') or '').replace('refs/branches/','') or default_branch
     snap = get_branch_snapshot(repo, head_branch)

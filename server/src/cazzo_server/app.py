@@ -932,7 +932,8 @@ class Handler(BaseHTTPRequestHandler):
                 for upd in updates:
                     if not isinstance(upd, dict):
                         return self._json(400, {"ok": False, "error": "bad_request", "message": "invalid update"})
-                    branch = str(upd.get("branch", "")).strip()
+                    kind = str(upd.get("kind", "branch")).strip() or "branch"
+                    name = str(upd.get("branch") or upd.get("tag") or upd.get("name") or "").strip()
                     old = upd.get("old")
                     new = upd.get("new")
                     old = str(old).strip() if old else None
@@ -940,7 +941,10 @@ class Handler(BaseHTTPRequestHandler):
                     # verify referenced snapshot exists before publishing
                     if new and not repo_storage.has_object(storage_dir, 'snapshots', new):
                         return self._json(409, {"ok": False, "error": "missing_object", "message": f"snapshot {new} not found on server"})
-                    res = repo_storage.update_branch_ref_atomic(storage_dir, branch, old=old, new=new)
+                    if kind == 'tag':
+                        res = repo_storage.update_tag_ref_atomic(storage_dir, name, old=old, new=new)
+                    else:
+                        res = repo_storage.update_branch_ref_atomic(storage_dir, name, old=old, new=new)
                     results.append(res)
                     if not res.get('ok'):
                         return self._json(409, {"ok": False, "protocol": "crp/1", "results": results, **res})

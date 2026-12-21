@@ -199,38 +199,86 @@ def set_branch_snapshot(repo: Repository, branch: str, snapshot_id: str | None) 
     _write_text(path, (snapshot_id or "") + ("\n" if snapshot_id else ""))
 
 
-def resolve_snapshot_ref(repo: Repository, ref: str | None) -> str | None:
+def _read_tag_snapshot_id(repo: Repository, name: str) -> str | None:
+    tag_path = repo.tags_dir / name
+    if not tag_path.exists():
+        return None
+    raw = tag_path.read_text(encoding="utf-8").strip()
+    if not raw:
+        return None
+    try:
+        data = json.loads(raw)
+        if isinstance(data, dict):
+            val = data.get("snapshot")
+            return str(val) if val else None
+    except Exception:
+        pass
+    return _resolve_snapshot_id(repo, raw) or raw
+
+
+def resolve_named_ref(repo: Repository, ref: str | None) -> dict[str, Any] | None:
+    # Resolve a ref to {kind,name,snapshot}. Kind: head|branch|tag|snapshot.
+    # Raises on ambiguity between branch/tag names unless ref is explicitly prefixed.
     if ref is None:
         branch = current_branch_name(repo)
         if branch:
-            return get_branch_snapshot(repo, branch)
+            return {"kind": "head", "name": branch, "snapshot": get_branch_snapshot(repo, branch), "branch": branch}
         head = read_head(repo)
         snap = head.get("snapshot")
-        return str(snap) if snap else None
+        return {"kind": "head", "name": None, "snapshot": (str(snap) if snap else None), "detached": True}
     ref = ref.strip()
     if not ref:
         return None
-    # branch name
-    branch_path = repo.branches_dir / ref
-    if branch_path.exists():
-        return get_branch_snapshot(repo, ref)
-    # tag
-    tag_path = repo.tags_dir / ref
-    if tag_path.exists():
-        raw = tag_path.read_text(encoding="utf-8").strip()
-        if not raw:
+    # explicit disambiguation prefixes
+    if ref.startswith('refs/heads/'):
+        name = ref[len('refs/heads/'):]
+        bp = repo.branches_dir / name
+        if not bp.exists():
             return None
-        try:
-            data = json.loads(raw)
-            if isinstance(data, dict):
-                val = data.get("snapshot")
-                return str(val) if val else None
-        except Exception:
-            pass
-        # lightweight tag: plain snapshot id
-        return _resolve_snapshot_id(repo, raw) or raw
-    # direct snapshot id (full or prefix)
-    return _resolve_snapshot_id(repo, ref)
+        return {"kind": "branch", "name": name, "snapshot": get_branch_snapshot(repo, name)}
+    if ref.startswith('heads/') or ref.startswith('branch/'):
+        name = ref.split('/',1)[1]
+        bp = repo.branches_dir / name
+        if not bp.exists():
+            return None
+        return {"kind": "branch", "name": name, "snapshot": get_branch_snapshot(repo, name)}
+    if ref.startswith('refs/tags/'):
+        name = ref[len('refs/tags/'):]
+        tp = repo.tags_dir / name
+        if not tp.exists():
+            return None
+        return {"kind": "tag", "name": name, "snapshot": _read_tag_snapshot_id(repo, name)}
+    if ref.startswith('tags/') or ref.startswith('tag/'):
+        name = ref.split('/',1)[1]
+        tp = repo.tags_dir / name
+        if not tp.exists():
+            return None
+        return {"kind": "tag", "name": name, "snapshot": _read_tag_snapshot_id(repo, name)}
+    if ref.startswith('snapshot/'):
+        sid = _resolve_snapshot_id(repo, ref[len('snapshot/'):])
+        return {"kind": "snapshot", "name": sid, "snapshot": sid} if sid else None
+
+    branch_path = repo.branches_dir / ref
+    tag_path = repo.tags_dir / ref
+    is_branch = branch_path.exists()
+    is_tag = tag_path.exists()
+    if is_branch and is_tag:
+        raise CazzoError(f"Nome ambiguo '{ref}' existe como branch e tag. Use 'branch/{ref}' ou 'tag/{ref}'.")
+    if is_branch:
+        return {"kind": "branch", "name": ref, "snapshot": get_branch_snapshot(repo, ref)}
+    if is_tag:
+        return {"kind": "tag", "name": ref, "snapshot": _read_tag_snapshot_id(repo, ref)}
+    sid = _resolve_snapshot_id(repo, ref)
+    if sid:
+        return {"kind": "snapshot", "name": sid, "snapshot": sid}
+    return None
+
+
+def resolve_snapshot_ref(repo: Repository, ref: str | None) -> str | None:
+    info = resolve_named_ref(repo, ref)
+    if info is None:
+        return None
+    return info.get('snapshot')
 
 
 def _resolve_snapshot_id(repo: Repository, prefix: str) -> str | None:
